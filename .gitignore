@@ -1,0 +1,6 @@
+# OS / 편집기 잡파일만 제외 — 스킬 본체는 전부 추적
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
