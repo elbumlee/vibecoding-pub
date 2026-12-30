@@ -1,0 +1,281 @@
+/*
+ * design-edit.js — 시안 화면에서 직접 옮기고, 크기를 바꾸고, 메모하는 도구 (/디자인 시안 전용)
+ *
+ * 넣는 법: 시안 HTML의 body 맨 끝에 이 파일 내용을 script로 넣는다. 앱 코드에는 넣지 않는다.
+ * 쓰는 법: 오른쪽 가장자리 "수정" → 요소를 끌어 옮기기 / 모서리를 끌어 크기 바꾸기 → "복사" → 채팅에 붙여넣기
+ *
+ * data-part="저장 버튼" 처럼 이름을 붙인 요소는 그 이름으로 기록된다.
+ * 캔버스(3D) 속 물체도 옮기게 하려면 시안에서 아래처럼 등록한다:
+ *   window.designParts = [{ name: '화분', rect: () => ({ left, top, width, height }), set: ({ dx, dy, scale }) => {} }]
+ */
+(() => {
+  if (window.__designEdit) return;
+  window.__designEdit = true;
+
+  const SNAP = 6;
+  const MIN = 24;
+  const TOUCH = 44; // 손가락으로 누르기 편한 최소 크기
+  const parts = new Map(); // 요소 → 부품
+  const undo = [];
+  let on = false, sel = null, drag = null, copied = true;
+
+  /* ── 화면 도구 ── */
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none';
+  const root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = `
+    <style>
+      * { box-sizing: border-box; font: 600 15px/1.4 system-ui, sans-serif; }
+      [hidden] { display: none !important; }
+      button { min-height: 44px; min-width: 44px; padding: 0 14px; border: 0; border-radius: 8px; background: #1b1b1b; color: #fff; cursor: pointer; white-space: nowrap; }
+      button.sub { background: #ececec; color: #1b1b1b; }
+      button:focus-visible, textarea:focus-visible { outline: 3px solid #ff5a1f; outline-offset: 2px; }
+      .glass { position: fixed; inset: 0; pointer-events: auto; touch-action: none; cursor: default; }
+      /* 앱의 상단바·하단 메뉴를 가리지 않도록 오른쪽 가장자리 가운데에 둔다 */
+      .edge { position: fixed; right: 0; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: auto; }
+      .edge button { border-radius: 8px 0 0 8px; box-shadow: 0 0 0 1px rgba(255,255,255,.45), 0 2px 10px rgba(0,0,0,.25); }
+      .hint { padding: 8px 12px; border-radius: 8px 0 0 8px; background: #ff5a1f; color: #1b1b1b; pointer-events: none; }
+      .dock { position: fixed; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 16px); padding: 10px; border-radius: 12px; background: #fff; color: #1b1b1b; box-shadow: 0 8px 34px rgba(0,0,0,.32); pointer-events: auto; }
+      .dock.top { top: 8px; } .dock.bottom { bottom: 8px; }
+      .dock p { margin: 0 4px 8px; } .dock p span { font-weight: 400; margin-left: 6px; } .dock .warn { color: #a63a00; }
+      .row { display: flex; flex-wrap: wrap; gap: 6px; }
+      textarea { display: block; width: min(340px, calc(100vw - 40px)); height: 80px; margin-bottom: 8px; padding: 10px; border: 1px solid #999; border-radius: 8px; font-size: 16px; font-weight: 400; }
+      .hover, .frame { position: fixed; pointer-events: none; }
+      .hover { outline: 2px dashed #ff5a1f; } .frame { outline: 2px solid #ff5a1f; box-shadow: 0 0 0 3px rgba(255,255,255,.7); }
+      .h { position: absolute; width: 30px; height: 30px; margin: -15px; pointer-events: auto; touch-action: none; }
+      .h::after { content: ""; position: absolute; inset: 8px; border: 2px solid #ff5a1f; border-radius: 3px; background: #fff; }
+      .line { position: fixed; background: #ff5a1f; pointer-events: none; } .line.x { top: 0; bottom: 0; width: 1px; } .line.y { left: 0; right: 0; height: 1px; }
+    </style>
+    <div class="glass" hidden></div><div class="hover" hidden></div><div class="line x" hidden></div><div class="line y" hidden></div>
+    <div class="frame" hidden></div>
+    <div class="dock" role="toolbar" aria-label="선택한 요소 수정" hidden>
+      <p><b></b><span class="size"></span><span class="warn" hidden>누르기엔 작아요</span></p>
+      <textarea aria-label="메모" placeholder="예: 색을 더 차분하게" hidden></textarea>
+      <div class="row"><button class="sub" data-a="font-" aria-label="글자 작게">글자 −</button><button class="sub" data-a="font+" aria-label="글자 크게">글자 +</button><button class="sub" data-a="parent">묶음 선택</button><button class="sub" data-a="memo">메모</button><button class="sub" data-a="reset">원래대로</button></div>
+    </div>
+    <div class="edge"><span class="hint" hidden>바꿀 곳을<br>눌러서 끄세요</span><button data-a="copy" hidden></button><button data-a="undo" hidden>되돌리기</button><button data-a="toggle" aria-pressed="false">수정</button></div>`;
+  document.body.append(host);
+
+  const $ = (s) => root.querySelector(s);
+  const glass = $('.glass'), hover = $('.hover'), frame = $('.frame'), dock = $('.dock'), edge = $('.edge'), memo = $('textarea');
+  const act = (name) => $(`[data-a="${name}"]`);
+  ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].forEach((d) => {
+    const h = document.createElement('i');
+    h.className = 'h'; h.dataset.d = d;
+    h.style.cssText = `left:${d.includes('w') ? 0 : d.includes('e') ? 100 : 50}%;top:${d.includes('n') ? 0 : d.includes('s') ? 100 : 50}%;cursor:${d}-resize`;
+    frame.append(h);
+  });
+
+  /* ── 부품: 화면 요소와 3D 물체를 같은 방식으로 다룬다 ── */
+  const KEYS = ['translate', 'width', 'height', 'maxWidth', 'maxHeight', 'minWidth', 'minHeight', 'flex', 'fontSize', 'boxSizing', 'display', 'transition'];
+  const nameOf = (el) => {
+    if (el.dataset.part) return el.dataset.part;
+    const label = (el.getAttribute('aria-label') || el.alt || el.innerText || '').trim().replace(/\s+/g, ' ');
+    return label ? `"${label.slice(0, 30)}"` : `이름 없는 ${el.tagName.toLowerCase()}`;
+  };
+  const isText = (el, cs) => !!el.innerText?.trim() && cs.backgroundColor === 'rgba(0, 0, 0, 0)' && cs.backgroundImage === 'none'
+    && cs.borderStyle === 'none' && !el.matches('button,a,input,select,textarea') && !el.querySelector('button,input,select,textarea,img,svg,canvas');
+  const fresh = () => ({ dx: 0, dy: 0, w: null, h: null, font: null, scale: 1, memo: '' });
+
+  function partOf(target) {
+    if (parts.has(target)) return parts.get(target);
+    const p = { target, state: fresh(), from: null };
+    if (target instanceof Element) {
+      const cs = getComputedStyle(target), inline = {};
+      KEYS.forEach((k) => { inline[k] = target.style[k]; });
+      const size = target.getBoundingClientRect();
+      const base = (cs.translate === 'none' ? '0 0' : cs.translate).split(' ').map((v, i) => (v.endsWith('%') ? parseFloat(v) / 100 * (i ? size.height : size.width) : parseFloat(v) || 0));
+      Object.assign(p, {
+        name: nameOf(target), kind: isText(target, cs) ? 'text' : 'box', font: parseFloat(cs.fontSize), press: target.matches('button,a,input,select,[role=button],[role=tab]'),
+        rect: () => target.getBoundingClientRect(),
+        apply(s) {
+          const st = target.style;
+          KEYS.forEach((k) => { st[k] = inline[k]; });
+          if (!changed(s)) return;
+          st.transition = 'none';
+          if (cs.display === 'inline') st.display = 'inline-block';
+          if (s.dx || s.dy) st.translate = `${base[0] + s.dx}px ${(base[1] || 0) + s.dy}px`;
+          if (s.w !== null || s.h !== null) { st.boxSizing = 'border-box'; st.flex = 'none'; }
+          if (s.w !== null) { st.width = `${s.w}px`; st.maxWidth = 'none'; st.minWidth = '0'; }
+          if (s.h !== null) { st.height = `${s.h}px`; st.maxHeight = 'none'; st.minHeight = '0'; }
+          if (s.font !== null) st.fontSize = `${s.font}px`;
+        },
+      });
+    } else {
+      Object.assign(p, { name: target.name, kind: 'scene', rect: () => target.rect(), apply: (s) => target.set({ dx: s.dx, dy: s.dy, scale: s.scale }) });
+    }
+    parts.set(target, p);
+    return p;
+  }
+  const changed = (s) => s.dx || s.dy || s.w !== null || s.h !== null || s.font !== null || s.scale !== 1;
+  const touched = () => [...parts.values()].filter((p) => changed(p.state) || p.state.memo);
+  const has = (r, x, y) => x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height;
+  const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+
+  function pick(x, y) {
+    glass.style.pointerEvents = 'none';
+    const hit = document.elementFromPoint(x, y);
+    glass.style.pointerEvents = '';
+    const found = [];
+    if (hit && !hit.matches('html,body,canvas')) {
+      const el = hit.closest('[data-part]') || hit.closest('button,a,input,select,textarea,img,svg') || hit, r = el.getBoundingClientRect();
+      if (el.dataset?.part || r.width * r.height < innerWidth * innerHeight * .6) found.push(el);
+    }
+    // 눌리지 않게 만든 글자도 옮길 수 있어야 한다
+    document.querySelectorAll('[data-part]').forEach((el) => { if (getComputedStyle(el).pointerEvents === 'none' && seen(el) && has(el.getBoundingClientRect(), x, y)) found.push(el); });
+    const area = (el) => { const r = el.getBoundingClientRect(); return r.width * r.height; };
+    const el = found.sort((a, b) => area(a) - area(b))[0] || (window.designParts || []).find((o) => has(o.rect(), x, y));
+    return el ? partOf(el) : null;
+  }
+
+  /* ── 기록 ── */
+  const save = (p) => { p.from ||= { ...plain(p.rect()), font: p.font, vw: innerWidth, vh: innerHeight }; undo.push([p, { ...p.state }]); copied = false; };
+  const plain = (r) => ({ left: r.left + scrollX, top: r.top + scrollY, width: r.width, height: r.height });
+  const set = (p, next) => { Object.assign(p.state, next); p.apply(p.state); };
+  // 반대쪽 모서리가 제자리에 있도록 위치를 맞춘다
+  const pin = (p, start, sx, sy) => {
+    const r = p.rect();
+    const ex = sx < 0 ? start.left + start.width - (r.left + r.width) : start.left - r.left;
+    const ey = sy < 0 ? start.top + start.height - (r.top + r.height) : start.top - r.top;
+    set(p, { dx: p.state.dx + ex, dy: p.state.dy + ey });
+  };
+  function report() {
+    const n = Math.round, list = touched(), f = list[0].from;
+    return [`[디자인 수정] ${document.title || location.pathname.split('/').pop()} (화면 ${f.vw}×${f.vh}${location.hash ? `, ${location.hash}` : ''})`,
+      ...list.map((p, i) => {
+        const a = p.from, b = plain(p.rect()), s = p.state, out = [];
+        const scene = p.kind === 'scene', x = n(scene ? s.dx : b.left - a.left), y = n(scene ? s.dy : b.top - a.top);
+        if (changed(s) && (x || y)) out.push(`위치 ${[x && `${x > 0 ? '오른쪽' : '왼쪽'}으로 ${Math.abs(x)}`, y && `${y > 0 ? '아래' : '위'}로 ${Math.abs(y)}`].filter(Boolean).join(', ')}px${scene ? '' : ` (왼쪽 ${n(a.left)}→${n(b.left)}, 위 ${n(a.top)}→${n(b.top)})`}`);
+        if (s.scale !== 1) out.push(`크기 ${n(s.scale * 100)}%`);
+        else if (n(a.width) !== n(b.width) || n(a.height) !== n(b.height)) out.push(`크기 ${n(a.width)}×${n(a.height)}→${n(b.width)}×${n(b.height)}`);
+        if (s.font !== null) out.push(`글자 ${n(a.font)}→${n(s.font)}px`);
+        if (s.memo) out.push(`메모: ${s.memo}`);
+        return `${i + 1}. ${p.name} — ${out.join(' · ')}${a.vw !== f.vw ? ` (화면 폭 ${a.vw}에서)` : ''}`;
+      })].join('\n');
+  }
+
+  /* ── 그리기 ── */
+  const put = (box, r) => Object.assign(box.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+  function select(p) {
+    sel = p; hover.hidden = true; memo.hidden = true;
+    frame.hidden = dock.hidden = !p;
+    bar();
+    if (!p) return;
+    frame.querySelectorAll('.h').forEach((h) => { const corner = h.dataset.d.length === 2; h.hidden = !(corner || p.kind === 'box' || (p.kind === 'text' && 'ew'.includes(h.dataset.d))); });
+    act('font-').hidden = act('font+').hidden = p.kind === 'scene';
+    act('parent').hidden = !(p.target instanceof Element && p.target.parentElement?.closest('[data-part]'));
+    memo.value = p.state.memo;
+    draw();
+  }
+  function draw() {
+    if (!sel) return;
+    const r = sel.rect();
+    put(frame, r);
+    dock.className = `dock ${r.top + r.height / 2 > innerHeight / 2 ? 'top' : 'bottom'}`;
+    $('.dock b').textContent = sel.name;
+    $('.size').textContent = sel.kind === 'scene' ? `${Math.round(sel.state.scale * 100)}%` : `${Math.round(r.width)}×${Math.round(r.height)}`;
+    $('.warn').hidden = !(sel.press && (r.width < TOUCH - .5 || r.height < TOUCH - .5));
+  }
+  function bar() {
+    const n = touched().length;
+    act('copy').hidden = !n; act('copy').textContent = `${n}곳 복사`;
+    act('undo').hidden = !undo.length;
+    $('.hint').hidden = !on || !!sel || n > 0;
+    act('toggle').textContent = on ? '수정 끝' : '수정'; act('toggle').setAttribute('aria-pressed', String(on));
+  }
+  const tick = () => { if (on) { draw(); requestAnimationFrame(tick); } };
+
+  /* ── 끌기 ── */
+  const guides = (p) => {
+    const X = [innerWidth / 2], Y = [innerHeight / 2];
+    document.querySelectorAll('[data-part]').forEach((el) => {
+      if (el === p.target || (p.target instanceof Element && (el.contains(p.target) || p.target.contains(el))) || !seen(el)) return;
+      const r = el.getBoundingClientRect();
+      X.push(r.left, r.left + r.width / 2, r.right); Y.push(r.top, r.top + r.height / 2, r.bottom);
+    });
+    return { X, Y };
+  };
+  const snap = (edges, lines) => {
+    let best = null;
+    edges.forEach((e) => lines.forEach((l) => { const d = l - e; if (Math.abs(d) <= SNAP && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, l }; }));
+    return best;
+  };
+  const showLine = (axis, hit) => { const l = $(`.line.${axis}`); l.hidden = !hit; if (hit) l.style[axis === 'x' ? 'left' : 'top'] = `${hit.l}px`; };
+
+  frame.addEventListener('pointerdown', (e) => {
+    if (!e.target.dataset.d) return;
+    e.preventDefault(); e.stopPropagation();
+    begin(e, sel, e.target.dataset.d);
+  });
+  glass.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const inside = sel && has(sel.rect(), e.clientX, e.clientY), p = inside ? sel : pick(e.clientX, e.clientY);
+    // 손가락: 먼저 눌러서 고른 것만 끌린다. 그 밖에서 끌면 화면이 스크롤된다
+    if (e.pointerType === 'touch' && !inside) drag = { id: e.pointerId, scroll: true, p, x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY };
+    else if (p) { if (!inside) select(p); begin(e, p, '', inside); } else select(null);
+    if (drag) glass.setPointerCapture(e.pointerId);
+  });
+  function begin(e, p, dir, inside) {
+    drag = { id: e.pointerId, p, dir, inside, x: e.clientX, y: e.clientY, r: plainView(p.rect()), s: { ...p.state }, lines: guides(p) };
+    if (dir) glass.setPointerCapture(e.pointerId);
+  }
+  const plainView = (r) => ({ left: r.left, top: r.top, width: r.width, height: r.height });
+
+  glass.addEventListener('pointermove', (e) => {
+    if (!drag) { if (e.pointerType === 'mouse') { const p = pick(e.clientX, e.clientY); hover.hidden = !p || p === sel; if (p && p !== sel) put(hover, p.rect()); glass.style.cursor = p ? 'move' : 'default'; } return; }
+    if (e.pointerId !== drag.id) return;
+    const mx = e.clientX - drag.x, my = e.clientY - drag.y;
+    if (!drag.moved) { if (Math.hypot(mx, my) < (e.pointerType === 'touch' ? 6 : 3)) return; drag.moved = true; if (!drag.scroll) { save(drag.p); hover.hidden = true; dock.style.visibility = edge.style.visibility = 'hidden'; } }
+    if (drag.scroll) { scrollBy(drag.lx - e.clientX, drag.ly - e.clientY); drag.lx = e.clientX; drag.ly = e.clientY; return; }
+    const { p, r, s, dir, lines } = drag;
+    if (!dir) {
+      let nx = Math.min(innerWidth - MIN, Math.max(MIN - r.width, r.left + mx)), ny = Math.min(innerHeight - MIN, Math.max(MIN - r.height, r.top + my));
+      const sx = e.altKey ? null : snap([nx, nx + r.width / 2, nx + r.width], lines.X), sy = e.altKey ? null : snap([ny, ny + r.height / 2, ny + r.height], lines.Y);
+      nx += sx ? sx.d : 0; ny += sy ? sy.d : 0; showLine('x', sx); showLine('y', sy);
+      set(p, { dx: s.dx + nx - r.left, dy: s.dy + ny - r.top });
+      return;
+    }
+    const sx = dir.includes('e') ? 1 : dir.includes('w') ? -1 : 0, sy = dir.includes('s') ? 1 : dir.includes('n') ? -1 : 0;
+    const w = Math.max(MIN, r.width + sx * mx), h = Math.max(MIN, r.height + sy * my);
+    const k = Math.abs(w / r.width - 1) > Math.abs(h / r.height - 1) ? w / r.width : h / r.height; // 더 많이 끈 쪽을 따른다
+    if (p.kind === 'scene') set(p, { scale: Math.min(4, Math.max(.2, s.scale * k)) });
+    else if (p.kind === 'text' && sx && sy) { set(p, { dx: s.dx, dy: s.dy, font: Math.min(400, Math.max(10, (s.font ?? p.font) * k)), w: s.w === null ? null : s.w * k }); pin(p, r, sx, sy); }
+    else { set(p, { dx: s.dx, dy: s.dy, w: sx ? w : s.w, h: sy ? h : s.h }); pin(p, r, sx, sy); }
+  });
+  const drop = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag; drag = null;
+    dock.style.visibility = edge.style.visibility = ''; showLine('x', null); showLine('y', null);
+    if (!d.moved && !d.dir && (d.scroll || d.inside)) select(d.scroll ? d.p : pick(e.clientX, e.clientY)); // 끌지 않고 누르면 그 자리의 요소를 고른다
+    bar();
+  };
+  ['pointerup', 'pointercancel'].forEach((t) => glass.addEventListener(t, drop));
+
+  /* ── 버튼과 키보드 ── */
+  const step = (d) => { const p = sel, r = plainView(p.rect()); save(p); set(p, { font: Math.max(10, Math.round((p.state.font ?? p.font) + d)) }); if (p.kind === 'text') pin(p, r, 1, 1); bar(); };
+  const back = () => { const last = undo.pop(); if (!last) return; last[0].state = last[1]; last[0].apply(last[1]); copied = false; if (sel) select(sel); bar(); };
+  const actions = {
+    toggle() { on = !on; glass.hidden = !on; if (!on) select(null); else requestAnimationFrame(tick); hover.hidden = true; bar(); },
+    undo: back, 'font-': () => step(-1), 'font+': () => step(1),
+    parent: () => select(partOf(sel.target.parentElement.closest('[data-part]'))),
+    memo() { memo.hidden = !memo.hidden; if (!memo.hidden) memo.focus(); },
+    reset() { save(sel); sel.state = fresh(); sel.apply(sel.state); select(sel); bar(); },
+    async copy() {
+      const text = report();
+      try { await navigator.clipboard.writeText(text); act('copy').textContent = '복사했어요'; setTimeout(bar, 1500); } catch { window.prompt('아래 내용을 복사해 채팅에 붙여넣으세요', text); }
+      copied = true;
+    },
+  };
+  root.addEventListener('click', (e) => { const a = e.target.dataset?.a; if (a) actions[a](); });
+  memo.addEventListener('focus', () => { memo.dataset.old = sel.state.memo; });
+  memo.addEventListener('input', () => { if (memo.value.trim() !== sel.state.memo) { if (sel.state.memo === memo.dataset.old) save(sel); sel.state.memo = memo.value.trim(); bar(); } });
+  addEventListener('keydown', (e) => {
+    if (!on) return;
+    const typing = e.composedPath()[0] === memo;
+    if (e.key === 'Escape') { if (typing) memo.hidden = true; else select(null); } else if (typing) return;
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') back();
+    else if (sel && e.key.startsWith('Arrow')) { const n = e.shiftKey ? 10 : 1, s = sel.state; save(sel); set(sel, { dx: s.dx + ({ ArrowRight: n, ArrowLeft: -n }[e.key] || 0), dy: s.dy + ({ ArrowDown: n, ArrowUp: -n }[e.key] || 0) }); bar(); } else return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  }, true);
+  addEventListener('beforeunload', (e) => { if (!copied && touched().length) e.preventDefault(); });
+})();
