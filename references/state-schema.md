@@ -89,6 +89,7 @@
 | **원본 요구 추적** | **docs/requirements.md** | **기획자(작성)·사용자대표/감사관(대조)** |
 | 기능·작업 상세 | docs/plan.md | 기획자 |
 | 화면·컴포넌트 명세 | docs/design-spec.md | 디자이너 |
+| 디자인 의뢰·시안 | docs/design-brief.md · docs/design/ | 디자이너 (받은 원본은 수정 금지) |
 | 모듈 구성·버전 | docs/module-index.md + docs/modules/ | 개발자(증분)·관리인 |
 | **모듈 간 구동 흐름** | **docs/flow.md** | **개발자(작성)·감사관(통합 검증)** |
 | 오류 이력 | docs/errors.md | 수리공 전속 |
