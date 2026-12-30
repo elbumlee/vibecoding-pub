@@ -1,7 +1,7 @@
 ---
 name: vibecoding
 description: 코딩을 전혀 모르는 비개발자를 위한 자연어 개발 오케스트레이터. 사용자가 평소 말하듯 요청하면 파일럿이 의도를 파악해 16명의 페르소나(제작·제안·견제·조율·성장·외부전문)에게 명령어 단위로 작업을 배정한다. 기획→디자인(클로드·제미나이·코덱스 시안 경연)→모듈 우선 코딩→오류수술→감사→배포 전 과정을 지원하며, 모듈 격리·오류리포트·버전 동기화로 비개발자 대신 수정 범위를 제한하고 변경을 추적한다. "만들고 싶어", "에러 나", "이어서 해줘", /아이디어~/이어서 등의 표현에 이 스킬을 사용한다. 위키(옵시디언 금고) 작업("위키 정리해줘", "승격해줘", "사고궤적 뽑아줘", /사고궤적·/승격·/위키정리)도 이 스킬의 위키 도메인이 담당한다(대상은 앱과 별개, 관리는 이 스킬).
-compatibility: Claude Code. 자동 재개는 PowerShell watcher.ps1 필요.
+compatibility: Claude Code · Codex · Antigravity. 도구 이름 차이는 references/platforms.md. 자동 재개 안내(watcher.ps1)는 PowerShell 필요.
 ---
 
 # vibecoding — 비개발자를 위한 자연어 개발 오케스트레이터
@@ -13,6 +13,8 @@ compatibility: Claude Code. 자동 재개는 PowerShell watcher.ps1 필요.
 사용자 ──자연어──▶ 🧭 파일럿 ──배정+투명성 선언──▶ 페르소나 ──명령어 실행──▶ 스킬(절차서)
 사용자 ──명령어 직접 입력──────────────────────▶ 페르소나 ──명령어 실행──▶ 스킬(절차서)
 ```
+
+**실행 환경:** 클로드·코덱스·안티그래비티에서 절차와 산출물이 같다. **지금 AI가 클로드가 아니면 `references/platforms.md`를 먼저 읽고** 문서 속 클로드 도구 이름을 바꿔 읽는다.
 
 **투명성 선언 (모든 배정에 의무):** "💻 개발자가 /코딩으로 T003 작업만 진행합니다."
 모호한 요청은 추측하지 않고 보기 2~3개(페르소나+명령어 병기)로 묻는다.
@@ -290,7 +292,7 @@ compatibility: Claude Code. 자동 재개는 PowerShell watcher.ps1 필요.
 ```
 {project}/
 ├── (코드: 영문 파일명·식별자 — index.html, js/, css/ 등)
-├── CLAUDE.md                    # 루트 유지 (Claude Code 자동 로드)
+├── CLAUDE.md  AGENTS.md         # 루트 유지 (클로드 / 코덱스·안티그래비티가 자동 로드)
 └── docs/                        # 모든 vibecoding 문서 (본문 한국어)
     ├── idea.md  plan.md  requirements.md  design-spec.md  flow.md
     ├── errors.md  review-notes.md  roadmap.md  state.json
@@ -331,7 +333,9 @@ vibecoding/
 ├── commands/           # 명령어 진입점 — 앱 17개(작업 13+회의 3+정비 1[/평가], 루트) + wiki/ 4개 + lab/ 2개 — 한글 파일명
 │   ├── wiki/           # 위키 도메인 런처 (옵시디언 금고 대상, 콘텐츠 정본은 위키·git 백업)
 │   └── lab/            # lab 도메인 런처 (야간 무인 임시 프로젝트 — 야간실행·아침수확 + _templates/morning-harvest)
-├── references/         # state-schema · llm-rules · skill-maintenance · user-authority · role-tension · c-mode-gate(격리 비평 공통 — s13·s07) · tech-foundations(기술개념 TF) · vibecoding-method(방법론 VC) · module-patterns(구현패턴 MP)
+├── global-rules.md     # 세 AI 공용 전역 규칙 (설치 파일이 각 AI의 전역 규칙 파일에 넣는다)
+├── install.cmd         # 윈도우 설치 (더블클릭) — 맥·리눅스는 scripts/install.sh
+├── references/         # platforms(클로드·코덱스·안티그래비티 대응표) · state-schema · llm-rules · skill-maintenance · user-authority · role-tension · c-mode-gate(격리 비평 공통 — s13·s07) · tech-foundations(기술개념 TF) · vibecoding-method(방법론 VC) · module-patterns(구현패턴 MP)
 ├── knowledge/          # 전역 검증 지식 저장소 — validation-log.md(전 프로젝트 검증 원장, append-only) + README. 전역이 라이브 기록, 정본은 집계·백업본 (데이터: 전역→정본 수확)
 ├── evals/              # 경량 eval 루프 (C-①) — eval-cases.md(라우팅 골든 케이스) + README(절차). /평가로 스킬 편집 회귀 점검
 ├── agents/             # 기획·개발 흐름에서 호출되는 전문 도구
@@ -341,7 +345,7 @@ vibecoding/
 │   ├── scope-guard.md         # 코드 수정 범위 선언·추적 (s04·s05 공통)
 │   ├── simulator.md           # ✅ 검수자의 시뮬레이션 모드 절차서 — 전 기능 실제 구동·저하 탐지 (s06·s11, 모델 Sonnet/Haiku)
 │   └── wiki-manager.md        # 🧠 위키관리자의 도메인 관리 절차서 — 정비 트리거·실행 누락 방지·명령어 진화 자문 (위키 도메인)
-└── scripts/            # watcher.ps1(자동 재개) · design-edit.js(시안에서 직접 옮기기·크기 바꾸기·메모 — /디자인 시안에 삽입)
+└── scripts/            # install.ps1·install.sh(설치) · watcher.ps1(자동 재개) · design-edit.js(시안에서 직접 옮기기·크기 바꾸기·메모 — /디자인 시안에 삽입)
 ```
 
 **agents/ 호출 원칙:**
