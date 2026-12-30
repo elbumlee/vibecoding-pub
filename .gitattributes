@@ -1,0 +1,4 @@
+# 윈도우 설치 파일은 윈도우 줄바꿈 그대로 저장한다 (ZIP으로 받아도 깨지지 않게)
+*.cmd -text
+*.ps1 -text
+*.sh text eol=lf
