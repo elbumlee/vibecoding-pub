@@ -39,6 +39,8 @@
       /* 앱의 상단바·하단 메뉴를 가리지 않도록 오른쪽 가장자리 가운데에 둔다 */
       .edge { position: fixed; right: 0; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: auto; }
       .edge button { border-radius: 8px 0 0 8px; box-shadow: 0 0 0 1px rgba(255,255,255,.45), 0 2px 10px rgba(0,0,0,.25); }
+      .copybox { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100vw - 24px)); padding: 16px; border-radius: 12px; background: #fff; color: #1b1b1b; box-shadow: 0 8px 34px rgba(0,0,0,.4); pointer-events: auto; }
+      .copybox p { margin: 0 0 8px; } .copybox textarea { width: 100%; height: 180px; user-select: text; -webkit-user-select: text; }
       .hint { padding: 8px 12px; border-radius: 8px 0 0 8px; background: #ff5a1f; color: #1b1b1b; pointer-events: none; }
       .dock { position: fixed; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 16px); padding: 10px; border-radius: 12px; background: #fff; color: #1b1b1b; box-shadow: 0 8px 34px rgba(0,0,0,.32); pointer-events: auto; }
       .dock.top { top: 8px; } .dock.bottom { bottom: 8px; }
@@ -83,11 +85,15 @@
       </div>
       <div class="row main"><button class="sub" data-a="color">색</button><button class="sub" data-a="font-" aria-label="글자 작게">글자 −</button><button class="sub" data-a="font+" aria-label="글자 크게">글자 +</button><button class="sub" data-a="parent">묶음 선택</button><button class="sub" data-a="memo">메모</button><button class="sub" data-a="reset">원래대로</button></div>
     </div>
+    <div class="copybox" role="dialog" aria-label="복사할 내용" hidden>
+      <p>아래 내용을 복사해 채팅에 붙여넣으세요</p><textarea readonly aria-label="복사할 내용"></textarea>
+      <div class="row"><button class="sub" data-a="selectall">모두 선택</button><button data-a="closebox">닫기</button></div>
+    </div>
     <div class="edge"><span class="hint" hidden>바꿀 곳을<br>눌러서 끄세요</span><button data-a="copy" hidden></button><button data-a="undo" hidden>되돌리기</button><button data-a="toggle" aria-pressed="false">수정</button></div>`;
   document.body.append(host);
 
   const $ = (s) => root.querySelector(s);
-  const glass = $('.glass'), hover = $('.hover'), frame = $('.frame'), dock = $('.dock'), edge = $('.edge'), memo = $('textarea');
+  const glass = $('.glass'), hover = $('.hover'), frame = $('.frame'), dock = $('.dock'), edge = $('.edge'), memo = $('.dock textarea'), box2 = $('.copybox');
   const act = (name) => $(`[data-a="${name}"]`);
   ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].forEach((d) => {
     const h = document.createElement('i');
@@ -180,7 +186,7 @@
         if (s.scale !== 1) out.push(`크기 ${n(s.scale * 100)}%`);
         else if (n(a.width) !== n(b.width) || n(a.height) !== n(b.height)) out.push(`크기 ${n(a.width)}×${n(a.height)}→${n(b.width)}×${n(b.height)}`);
         if (s.font !== null) out.push(`글자 ${n(a.font)}→${n(s.font)}px`);
-        Object.values(s.colors).forEach((c) => out.push(`${c.label}색 ${c.from}→${c.to}${c.token ? ` (${c.token})` : ''}`));
+        Object.values(s.colors).forEach((c, _, all) => out.push(`${c.label}색 ${c.from}→${c.to}${c.token ? ` (${c.token})` : ''}${new Set(all.map((x) => x.when)).size > 1 && c.when ? ` ["${c.when}"일 때]` : ''}`));
         if (s.memo) out.push(`메모: ${s.memo}`);
         return `${i + 1}. ${p.name} — ${out.join(' · ')}${a.vw !== f.vw ? ` (화면 폭 ${a.vw}에서)` : ''}`;
       }),
@@ -222,9 +228,10 @@
   const rootInline = new Map();
   const bare = (fn) => { tokens.forEach((c, k) => rootStyle.setProperty(k, rootInline.get(k) || '')); const v = fn(); tokens.forEach((c, k) => { if (c.on) rootStyle.setProperty(k, c.to); }); return v; };
   const signature = () => bare(() => { const cs = getComputedStyle(document.documentElement), page = [document.body, document.documentElement].map((el) => getComputedStyle(el).backgroundColor).find((c) => rgba(c)[3] > 0) || '#fff'; return { key: collect().map((k) => cs.getPropertyValue(k).trim()).join() + page, dark: luma(page) < .18 }; });
+  const applyTokens = (sig) => tokens.forEach((c, k) => { c.on = c.sig === sig; rootStyle.setProperty(k, c.on ? c.to : rootInline.get(k) || ''); });
   function syncColors() {
     const sig = signature().key;
-    tokens.forEach((c, k) => { c.on = c.sig === sig; rootStyle.setProperty(k, c.on ? c.to : rootInline.get(k) || ''); });
+    applyTokens(sig);
     parts.forEach((p) => paint(p, sig));
     dispatchEvent(new CustomEvent('designchange'));
   }
@@ -248,11 +255,16 @@
     return out;
   }
   const readProp = (slot) => { const cs = getComputedStyle(slot.nodes[0]); return slot.prop === 'borderColor' ? cs.borderTopColor : cs[slot.prop]; };
-  const nowColor = (p, slot) => (slot.scene ? tokenValue(slot.token) : p.state.colors[slot.key]?.on ? p.state.colors[slot.key].to : quiet(slot.nodes, () => (rgba(readProp(slot))[3] ? hex(readProp(slot)) : '')));
+  // 덧씌운 색을 걷어 낸 원래 색
+  const baseOf = (slot) => quiet(slot.nodes, () => { sheet.disabled = true; const v = readProp(slot), out = rgba(v)[3] ? hex(v) : ''; sheet.disabled = false; readProp(slot); return out; });
+  const editOf = (p, slot) => Object.values(p.state.colors).find((c) => c.slot === slot.key && c.on);
+  const without = (p, c) => Object.fromEntries(Object.entries(p.state.colors).filter(([, v]) => v !== c));
+  const nowColor = (p, slot) => (slot.scene ? tokenValue(slot.token) : editOf(p, slot)?.to ?? baseOf(slot));
   // 이 색이 어느 CSS 변수에서 왔는지: 변수를 잠깐 바꿔 보고 색이 따라 바뀌는지 본다
   const tokenOf = (p, slot) => {
     if (slot.scene) return slot.token;
-    if (p.state.colors[slot.key]) return p.state.colors[slot.key].home;
+    const own = editOf(p, slot);
+    if (own) return own.home;
     return quiet(slot.nodes, () => {
       const before = readProp(slot);
       return collect().find((k) => { const old = rootStyle.getPropertyValue(k); rootStyle.setProperty(k, 'rgb(1 2 3)'); const hit = readProp(slot) !== before; rootStyle.setProperty(k, old); return hit; }) || null;
@@ -263,30 +275,44 @@
   document.head.append(sheet);
   const CSS_NAME = { backgroundColor: 'background-color', color: 'color', borderColor: 'border-color', fill: 'fill', stroke: 'stroke' };
   let ids = 0;
+  // 고른 색은 고를 때와 같은 모습일 때만 입힌다. 버튼이 '물 줬어요'처럼 다른 모습으로 바뀌면 물러난다
   function paint(p, sig = signature().key) {
     if (p.kind === 'scene') return;
-    Object.values(p.state.colors).forEach((c) => { c.on = c.sig === sig; });
-    sheet.textContent = [...parts.values()].filter((q) => q.slots).flatMap((q) => q.slots.filter((s) => q.state.colors[s.key]?.on).flatMap((s) => s.nodes.map((n) => {
-      n.dataset.designId ||= ++ids;
-      return `[data-design-id="${n.dataset.designId}"]{${CSS_NAME[s.prop]}:${q.state.colors[s.key].to}!important${s.key === 'bg' ? ';background-image:none!important' : ''}}`;
-    }))).join('\n');
+    Object.values(p.state.colors).forEach((c) => { c.on = c.sig === sig && baseOf(p.slots.find((s) => s.key === c.slot)) === c.base; });
+    sheet.textContent = [...parts.values()].filter((q) => q.slots).flatMap((q) => q.slots.flatMap((s) => {
+      const c = editOf(q, s);
+      return c ? s.nodes.map((n) => {
+        n.dataset.designId ||= ++ids;
+        return `[data-design-id="${n.dataset.designId}"]{${CSS_NAME[s.prop]}:${c.to}!important${s.key === 'bg' ? ';background-image:none!important' : ''}}`;
+      }) : [];
+    })).join('\n');
   }
-  let slotKey = null, scopeAll = false, live = false;
+  // 변수의 색이 바뀌면 그 위에 고른 색의 기준도 함께 옮긴다
+  const rebase = (change) => {
+    const live = [...parts.values()].flatMap((p) => (p.slots || []).map((s) => [editOf(p, s), s])).filter(([c]) => c);
+    change();
+    live.forEach(([c, s]) => { c.base = baseOf(s); });
+  };
+  let slotKey = null, scopeAll = false, live = false, noDrop = !('EyeDropper' in window);
   const slotNow = () => { const list = sel ? slotsOf(sel) : []; return list.find((s) => s.key === slotKey) || list[0]; };
   function setColor(value, token) {
     const p = sel, slot = slotNow(), to = hex(value), home = tokenOf(p, slot), sig = signature().key;
     if (scopeAll && home || slot.scene) {
-      if (!live) { const old = new Map([...tokens].map(([k, c]) => [k, { ...c }])), s = p.state; undo.push(() => { tokens.forEach((c, k) => rootStyle.setProperty(k, rootInline.get(k) || '')); tokens.clear(); old.forEach((c, k) => tokens.set(k, c)); p.state = s; syncColors(); }); }
+      if (!live) { const old = new Map([...tokens].map(([k, c]) => [k, { ...c }])), s = p.state; undo.push(() => { rebase(() => { tokens.forEach((c, k) => rootStyle.setProperty(k, rootInline.get(k) || '')); tokens.clear(); old.forEach((c, k) => tokens.set(k, c)); applyTokens(signature().key); }); p.state = s; syncColors(); }); }
       if (!rootInline.has(home)) rootInline.set(home, rootStyle.getPropertyValue(home));
-      if (p.state.colors[slot.key]) { const { [slot.key]: gone, ...rest } = p.state.colors; p.state = { ...p.state, colors: rest }; }
+      const own = !slot.scene && editOf(p, slot);
+      if (own) p.state = { ...p.state, colors: without(p, own) };
       const prev = tokens.get(home), from = prev?.sig === sig ? prev.from : bare(() => tokenValue(home));
-      if (to === from) { tokens.delete(home); rootStyle.setProperty(home, rootInline.get(home) || ''); } else tokens.set(home, { from, to, sig, on: true, by: slot.scene ? p.name : `${p.name}의 ${slot.label}` });
+      rebase(() => {
+        if (to === from) { tokens.delete(home); rootStyle.setProperty(home, rootInline.get(home) || ''); } else tokens.set(home, { from, to, sig, on: true, by: slot.scene ? p.name : `${p.name}의 ${slot.label}` });
+        applyTokens(sig);
+      });
       syncColors();
     } else {
-      const prev = p.state.colors[slot.key], from = prev?.from || nowColor(p, slot) || '없음';
+      const prev = editOf(p, slot), base = prev ? prev.base : baseOf(slot), from = prev?.from || base || '없음';
       if (!live) save(p);
-      const { [slot.key]: gone, ...rest } = p.state.colors;
-      p.state = { ...p.state, colors: to === from ? rest : { ...rest, [slot.key]: { label: slot.label, from, to, token, home, sig, on: true } } };
+      const rest = prev ? without(p, prev) : p.state.colors, when = (p.target.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 20);
+      p.state = { ...p.state, colors: to === from ? rest : { ...rest, [`${slot.key}#${++ids}`]: { slot: slot.key, label: slot.label, from, to, token, home, sig, base, when, on: true } } };
       paint(p, sig);
     }
     copied = false; drawColor(); bar();
@@ -308,7 +334,7 @@
     root.querySelectorAll('.chart button').forEach((b) => b.classList.toggle('now', b.dataset.color === now));
     $('input[type=color]').value = now || '#ffffff';
     if (root.activeElement !== $('input[type=text]')) $('input[type=text]').value = now || '';
-    act('drop').hidden = !('EyeDropper' in window);
+    act('drop').hidden = noDrop;
     $('.scope').hidden = slot.scene || !home; act('here').setAttribute('aria-pressed', String(!scopeAll)); act('all').setAttribute('aria-pressed', String(scopeAll));
     const read = $('.read'), txt = sel.kind === 'scene' ? null : slotsOf(sel).find((s) => s.key === 'text');
     read.className = 'read'; read.textContent = ''; act('fix').hidden = true;
@@ -437,14 +463,25 @@
     here() { scopeAll = false; drawColor(); }, all() { scopeAll = true; drawColor(); },
     uncolor() {
       const slot = slotNow(), home = tokenOf(sel, slot);
-      if (sel.state.colors[slot.key]) { save(sel); const { [slot.key]: gone, ...rest } = sel.state.colors; sel.state = { ...sel.state, colors: rest }; paint(sel); drawColor(); bar(); }
+      const own = !slot.scene && editOf(sel, slot);
+      if (own) { save(sel); sel.state = { ...sel.state, colors: without(sel, own) }; paint(sel); drawColor(); bar(); }
       else if (tokens.has(home)) { const keep = scopeAll; scopeAll = true; setColor(tokens.get(home).from); scopeAll = keep; drawColor(); }
     },
-    async drop() { try { setColor((await new EyeDropper().open()).sRGBHex); } catch { /* 취소 */ } },
+    async drop() { try { setColor((await new EyeDropper().open()).sRGBHex); } catch (err) { if (err.name !== 'AbortError') { noDrop = true; drawColor(); } } }, // 막힌 곳에서는 버튼을 숨긴다
+    selectall() { const a = $('.copybox textarea'); a.focus(); a.select(); }, closebox() { box2.hidden = true; },
     async copy() {
       const text = report();
-      try { await navigator.clipboard.writeText(text); act('copy').textContent = '복사했어요'; setTimeout(bar, 1500); } catch { window.prompt('아래 내용을 복사해 채팅에 붙여넣으세요', text); }
+      const area = $('.copybox textarea');
+      area.value = text;
+      let ok = false;
+      try { await navigator.clipboard.writeText(text); ok = true; } catch {
+        // 미리보기 창처럼 복사가 막힌 곳: 예전 방식으로 한 번 더 해 보고, 그래도 안 되면 내용을 보여준다
+        box2.hidden = false; area.focus(); area.select();
+        try { ok = document.execCommand('copy'); } catch { ok = false; }
+        box2.hidden = ok;
+      }
       copied = true;
+      if (ok) { act('copy').textContent = '복사했어요'; setTimeout(bar, 1500); }
     },
   };
   root.addEventListener('click', (e) => { const d = e.target.dataset || {}; if (d.a) actions[d.a](); else if (d.slot) { slotKey = d.slot; drawColor(); } else if (d.color) setColor(d.color, d.token); });
@@ -453,14 +490,20 @@
   $('input[type=text]').addEventListener('input', (e) => { const v = e.target.value.trim().replace(/^#?/, '#'); if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) setColor(v); });
   // 낮·밤 전환을 따라간다
   new MutationObserver((list) => { if (list.some((m) => m.attributeName !== 'style') && (tokens.size || touched().length)) { syncColors(); if (sel && !$('.color').hidden) drawColor(); } }).observe(document.documentElement, { attributes: true });
-  new MutationObserver((list) => { if (list.some((m) => !['style', 'data-design-id'].includes(m.attributeName)) && (tokens.size || touched().length)) syncColors(); }).observe(document.body, { attributes: true });
+  // 버튼이 눌림·완료처럼 모습을 바꾸면 고른 색을 다시 맞춘다
+  new MutationObserver((list) => {
+    const real = list.filter((m) => /^(class|disabled|hidden|aria-|data-(?!design))/.test(m.attributeName));
+    if (!real.length || !(tokens.size || [...parts.values()].some((p) => Object.keys(p.state.colors).length))) return;
+    if (real.some((m) => m.target === document.body)) syncColors(); else { const sig = signature().key; parts.forEach((p) => { if (Object.keys(p.state.colors).length) paint(p, sig); }); }
+    if (sel && !$('.color').hidden) drawColor();
+  }).observe(document.body, { attributes: true, subtree: true });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncColors);
   memo.addEventListener('focus', () => { memo.dataset.old = sel.state.memo; });
   memo.addEventListener('input', () => { if (memo.value.trim() !== sel.state.memo) { if (sel.state.memo === memo.dataset.old) save(sel); sel.state.memo = memo.value.trim(); bar(); } });
   addEventListener('keydown', (e) => {
     if (!on) return;
     const typing = e.composedPath()[0].matches?.('textarea,input');
-    if (e.key === 'Escape') { if (typing) memo.hidden = true; else if (!$('.color').hidden) openColor(false); else select(null); } else if (typing) return;
+    if (e.key === 'Escape') { if (!box2.hidden) box2.hidden = true; else if (typing) memo.hidden = true; else if (!$('.color').hidden) openColor(false); else select(null); } else if (typing) return;
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') back();
     else if (sel && e.key.startsWith('Arrow')) { const n = e.shiftKey ? 10 : 1, s = sel.state; save(sel); set(sel, { dx: s.dx + ({ ArrowRight: n, ArrowLeft: -n }[e.key] || 0), dy: s.dy + ({ ArrowDown: n, ArrowUp: -n }[e.key] || 0) }); bar(); } else return;
     e.preventDefault(); e.stopImmediatePropagation();
