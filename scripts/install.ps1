@@ -10,11 +10,16 @@
     (없음)         코덱스 + 안티그래비티. 클로드에 아직 설치되지 않았으면 클로드도
     -Claude        클로드 설치본도 이 폴더의 내용으로 갱신
     -Codex / -Antigravity   고른 것만
+    -Force         원본 저장소를 연결해 쓰는 PC에서도 그대로 진행
+
+  원본 저장소(git)를 코덱스나 클로드에 연결해 쓰는 PC에서는 멈춘다.
+  그런 PC에는 이 배포본보다 새로운 내용이 이미 있어, 설치하면 스킬이 두 개가 되거나 옛 내용으로 되돌아간다.
 #>
 param(
   [switch]$Claude,
   [switch]$Codex,
   [switch]$Antigravity,
+  [switch]$Force,
   [string]$HomeDir = $HOME
 )
 $ErrorActionPreference = 'Stop'
@@ -26,11 +31,28 @@ $oldTitle = '# vibecoding ' + [char]0x2014 + ' 전역 행동 규칙'
 $source = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path -LiteralPath (Join-Path $source 'SKILL.md'))) { throw "SKILL.md를 찾지 못했습니다: $source" }
 
+$codexHome = Join-Path $HomeDir '.codex'
+if ($HomeDir -eq $HOME -and $env:CODEX_HOME) { $codexHome = $env:CODEX_HOME }
 $claudeSkill = Join-Path $HomeDir '.claude/skills/vibecoding'
 $sharedSkill = Join-Path $HomeDir '.agents/skills/vibecoding'
 if (-not ($Claude -or $Codex -or $Antigravity)) {
   $Codex = $true; $Antigravity = $true
   $Claude = (Test-Path -LiteralPath (Join-Path $HomeDir '.claude')) -and -not (Test-Path -LiteralPath $claudeSkill)
+}
+
+# 다른 폴더에 연결된 스킬이거나, 이 배포본에 없는 변경 기록(CHANGELOG.md)이 있으면 원본을 쓰는 PC다
+$reasons = @()
+foreach ($dir in @((Join-Path $codexHome 'skills/vibecoding'), $claudeSkill, $sharedSkill)) {
+  if (-not (Test-Path -LiteralPath $dir)) { continue }
+  if ((Get-Item -LiteralPath $dir -Force).LinkType) { $reasons += "$dir 가 다른 폴더에 연결되어 있습니다" }
+  elseif ((Test-Path -LiteralPath (Join-Path $dir 'CHANGELOG.md')) -and ($Claude -or $dir -ne $claudeSkill)) { $reasons += "$dir 에 이 배포본보다 자세한 원본이 들어 있습니다" }
+}
+if ($reasons -and -not $Force) {
+  Write-Host ''
+  Write-Host '설치하지 않았습니다. 이 PC는 원본 저장소의 스킬을 쓰고 있습니다.'
+  $reasons | ForEach-Object { Write-Host "  - $_" }
+  Write-Host '아무것도 바꾸지 않았습니다. 새 내용은 원본 저장소에서 받으세요. 위 폴더는 지우지 마세요 (원본 파일까지 지워질 수 있습니다).'
+  exit 1
 }
 $backup = Join-Path $HomeDir ('.vibecoding-backup/' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 
@@ -78,11 +100,9 @@ Write-Host ''
 if ($Codex -or $Antigravity) { Write-Host '[코덱스·안티그래비티 공용]'; Copy-Skill $sharedSkill }
 if ($Codex) {
   Write-Host '[코덱스]'
-  $codexHome = Join-Path $HomeDir '.codex'
-  if ($HomeDir -eq $HOME -and $env:CODEX_HOME) { $codexHome = $env:CODEX_HOME }
   Set-Rules (Join-Path $codexHome 'AGENTS.md') $sharedSkill
   if (Test-Path -LiteralPath (Join-Path $codexHome 'AGENTS.override.md')) { Write-Host "  주의: AGENTS.override.md가 있으면 코덱스가 AGENTS.md를 읽지 않습니다. 필요 없으면 이름을 바꾸세요" }
-  if (Test-Path -LiteralPath (Join-Path $codexHome 'skills/vibecoding')) { Write-Host "  주의: $codexHome/skills/vibecoding 에도 스킬이 있어 두 개로 보일 수 있습니다. 예전 것이면 지우세요" }
+  if (Test-Path -LiteralPath (Join-Path $codexHome 'skills/vibecoding')) { Write-Host "  주의: $codexHome/skills/vibecoding 에도 스킬이 있어 두 개로 보일 수 있습니다" }
 }
 if ($Antigravity) { Write-Host '[안티그래비티]'; Set-Rules (Join-Path $HomeDir '.gemini/GEMINI.md') $sharedSkill }
 if ($Claude) { Write-Host '[클로드]'; Copy-Skill $claudeSkill; Set-Rules (Join-Path $HomeDir '.claude/CLAUDE.md') $claudeSkill }
